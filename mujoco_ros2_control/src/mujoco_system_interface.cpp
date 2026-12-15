@@ -1149,12 +1149,12 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
   // the control period is steady. Buffer holds N=ceil(delay_ms / period_ms)
   // samples, pre-filled with the current commanded position so the first
   // delay_ms of simulation outputs the startup pose (no NaN spike).
-  if (command_delay_ms_ > 0.0 && !command_delay_buffers_ready_)
+  // The first write() can come with a zero period (sim time not ticking yet): wait for a real period, else the
+  // buffer would get zero slots and the delay would never apply.
+  if (command_delay_ms_ > 0.0 && !command_delay_buffers_ready_ && period.seconds() > 0.0)
   {
     const double period_sec = period.seconds();
-    const std::size_t delay_steps =
-        period_sec > 0.0 ? static_cast<std::size_t>(std::ceil(command_delay_ms_ * 1e-3 / period_sec))
-                         : 0;
+    const std::size_t delay_steps = static_cast<std::size_t>(std::ceil(command_delay_ms_ * 1e-3 / period_sec - 1e-9));
     for (auto& actuator : mujoco_actuator_data_)
     {
       if (actuator.actuator_type == ActuatorType::PASSIVE || !actuator.is_exposed_to_ros2_control)
@@ -2239,6 +2239,12 @@ void MujocoSystemInterface::reset_simulation_state(bool /*fill_initial_state*/)
       actuator.position_interface.command_ = actuator.position_interface.state_;
       actuator.velocity_interface.command_ = 0.0;
       actuator.effort_interface.command_ = 0.0;
+      // Drop the delayed commands from before the reset: else the motors chase the old pose for delay_ms
+      if (!actuator.position_command_delay_buffer.empty())
+      {
+        std::fill(actuator.position_command_delay_buffer.begin(), actuator.position_command_delay_buffer.end(),
+                  actuator.position_interface.state_);
+      }
 
       // Also update the ctrl buffer in simulation_->control_data() which is used by the physics loop
       if (actuator.is_position_control_enabled && actuator.mj_actuator_id >= 0)
